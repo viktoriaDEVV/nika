@@ -2,7 +2,7 @@ import json
 import math
 from pathlib import Path
 
-from sc_client.client import set_link_contents, template_search
+from sc_client.client import delete_elements, set_link_contents, template_search
 from sc_client.constants import sc_types
 from sc_client.constants.common import ScEventType
 from sc_client.models import ScAddr, ScLinkContent, ScLinkContentType, ScTemplate
@@ -71,6 +71,7 @@ class PlanetDataAgent(ScAgent):
         loaded = 0
         created = 0
         rows = []
+        structure_elements = []
 
         for item in data:
             planet = ScKeynodes.get(item["idtf"])
@@ -92,20 +93,22 @@ class PlanetDataAgent(ScAgent):
 
             planet_class, key = self._infer_type(item, concept_terrestrial, concept_gas,
                                                  concept_ice, concept_dwarf)
-            if not check_edge(sc_types.EDGE_ACCESS_VAR_POS_PERM, planet_class, planet):
-                create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, planet_class, planet)
+            class_edge = get_edge(planet_class, planet, sc_types.EDGE_ACCESS_VAR_POS_PERM)
+            if not class_edge.is_valid():
+                class_edge = create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, planet_class, planet)
+            structure_elements.extend([planet_class, planet, class_edge])
             counts[key] += 1
 
             radius_m = item["diameter_km"] * 1000 / 2
             volume_m3 = 4 / 3 * math.pi * radius_m ** 3
             density = item["mass_kg"] / volume_m3
             self._set_value(planet, nrel_density, f"{density:.0f}")
-            rows.append((item, density))
+            rows.append((item, density, planet))
 
         text = self._make_answer(rows, counts, loaded, created)
         self.logger.info("PlanetDataAgent answer: %s", text)
         self._reply(message, text, concept_message, concept_atomic, concept_text_file, nrel_text,
-                    nrel_authors, nrel_reply, nrel_sequence, rrel_last, myself)
+                    nrel_authors, nrel_reply, nrel_sequence, rrel_last, myself, structure_elements)
 
     @staticmethod
     def _infer_type(item, terrestrial, gas, ice, dwarf):
@@ -155,7 +158,7 @@ class PlanetDataAgent(ScAgent):
 
     def _reply(self, message: ScAddr, text: str, concept_message: ScAddr, concept_atomic: ScAddr,
                concept_text_file: ScAddr, nrel_text: ScAddr, nrel_authors: ScAddr, nrel_reply: ScAddr,
-               nrel_sequence: ScAddr, rrel_last: ScAddr, myself: ScAddr) -> None:
+               nrel_sequence: ScAddr, rrel_last: ScAddr, myself: ScAddr, structure_elements) -> None:
         reply = create_node(sc_types.NODE_CONST)
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, concept_message, reply)
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, concept_atomic, reply)
@@ -167,6 +170,8 @@ class PlanetDataAgent(ScAgent):
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, concept_text_file, link)
         create_norole_relation(reply, myself, nrel_authors)
         create_norole_relation(message, reply, nrel_reply)
+
+        self._update_answer_structure(reply, link, structure_elements)
 
         chat = self._find_chat(message, rrel_last)
         if not chat.is_valid():
@@ -181,6 +186,26 @@ class PlanetDataAgent(ScAgent):
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, rrel_last, reply_edge)
         if message_edge.is_valid():
             create_norole_relation(message_edge, reply_edge, nrel_sequence)
+
+    @staticmethod
+    def _update_answer_structure(reply: ScAddr, link: ScAddr, structure_elements) -> None:
+        answer_structure = ScKeynodes.resolve("answer_structure", sc_types.NODE_CONST_STRUCT)
+
+        clear_template = ScTemplate()
+        clear_template.triple(answer_structure, (sc_types.EDGE_ACCESS_VAR_POS_PERM, "edge"), sc_types.UNKNOWN)
+        for result in template_search(clear_template):
+            delete_elements(result.get("edge"))
+
+        elements = [reply, link, *structure_elements]
+        for element in elements:
+            if not check_edge(sc_types.EDGE_ACCESS_VAR_POS_PERM, answer_structure, element):
+                create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, answer_structure, element)
+
+        semantic_equivalent = create_node(sc_types.NODE_CONST_STRUCT)
+        for element in elements:
+            create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, semantic_equivalent, element)
+        nrel_semantic = ScKeynodes.resolve("nrel_semantic_equivalent", sc_types.NODE_CONST_NOROLE)
+        create_norole_relation(reply, semantic_equivalent, nrel_semantic)
 
     @staticmethod
     def _find_chat(message: ScAddr, rrel_last: ScAddr) -> ScAddr:
