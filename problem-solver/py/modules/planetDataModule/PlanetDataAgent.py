@@ -108,7 +108,7 @@ class PlanetDataAgent(ScAgent):
         text = self._make_answer(rows, counts, loaded, created)
         self.logger.info("PlanetDataAgent answer: %s", text)
         self._reply(message, text, concept_message, concept_atomic, concept_text_file, nrel_text,
-                    nrel_authors, nrel_reply, nrel_sequence, rrel_last, myself, structure_elements)
+                    nrel_authors, nrel_reply, nrel_sequence, rrel_last, myself, lang_ru, structure_elements)
 
     @staticmethod
     def _infer_type(item, terrestrial, gas, ice, dwarf):
@@ -158,12 +158,14 @@ class PlanetDataAgent(ScAgent):
 
     def _reply(self, message: ScAddr, text: str, concept_message: ScAddr, concept_atomic: ScAddr,
                concept_text_file: ScAddr, nrel_text: ScAddr, nrel_authors: ScAddr, nrel_reply: ScAddr,
-               nrel_sequence: ScAddr, rrel_last: ScAddr, myself: ScAddr, structure_elements) -> None:
+               nrel_sequence: ScAddr, rrel_last: ScAddr, myself: ScAddr, lang_ru: ScAddr,
+               structure_elements) -> None:
         reply = create_node(sc_types.NODE_CONST)
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, concept_message, reply)
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, concept_atomic, reply)
 
         link = create_link(text)
+        create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, lang_ru, link)
         translation = create_node(sc_types.NODE_CONST)
         create_norole_relation(translation, reply, nrel_text)
         create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, translation, link)
@@ -171,7 +173,7 @@ class PlanetDataAgent(ScAgent):
         create_norole_relation(reply, myself, nrel_authors)
         create_norole_relation(message, reply, nrel_reply)
 
-        self._update_answer_structure(link, structure_elements)
+        self._update_answer_structure(reply, link, structure_elements)
 
         chat = self._find_chat(message, rrel_last)
         if not chat.is_valid():
@@ -188,12 +190,12 @@ class PlanetDataAgent(ScAgent):
             create_norole_relation(message_edge, reply_edge, nrel_sequence)
 
     @staticmethod
-    def _update_answer_structure(link: ScAddr, structure_elements) -> None:
+    def _update_answer_structure(reply: ScAddr, link: ScAddr, structure_elements) -> None:
         """Заполняет answer_structure — её показывает sc-web в правой панели NIKA.
 
-        В структуру кладём только текст ответа и предметный граф (классы, планеты,
-        рёбра «класс → планета»). Служебные узлы (сам ответ, перевод) не добавляем,
-        иначе scg рисует безымянные кружки.
+        Семантика повторяет стандартный PhraseGenerationAgent: в структуру
+        кладутся элементы ответа, а из них собирается semantic equivalent
+        сообщения-ответа (nrel_semantic_equivalent).
         """
         answer_structure = ScKeynodes.resolve("answer_structure", sc_types.NODE_CONST_STRUCT)
 
@@ -202,9 +204,16 @@ class PlanetDataAgent(ScAgent):
         for result in template_search(clear_template):
             delete_elements(result.get("edge"))
 
-        for element in [link, *structure_elements]:
+        elements = [link, *structure_elements]
+        for element in elements:
             if not check_edge(sc_types.EDGE_ACCESS_VAR_POS_PERM, answer_structure, element):
                 create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, answer_structure, element)
+
+        semantic_equivalent = create_node(sc_types.NODE_CONST_STRUCT)
+        for element in elements:
+            create_edge(sc_types.EDGE_ACCESS_CONST_POS_PERM, semantic_equivalent, element)
+        nrel_semantic = ScKeynodes.resolve("nrel_semantic_equivalent", sc_types.NODE_CONST_NOROLE)
+        create_norole_relation(reply, semantic_equivalent, nrel_semantic)
 
     @staticmethod
     def _find_chat(message: ScAddr, rrel_last: ScAddr) -> ScAddr:
